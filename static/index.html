@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meeting Transcriber</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #0f0f0f;
+      color: #e8e8e8;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 48px 16px;
+    }
+
+    h1 {
+      font-size: 1.4rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      margin-bottom: 40px;
+      color: #fff;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 4px;
+      background: #1a1a1a;
+      border-radius: 10px;
+      padding: 4px;
+      margin-bottom: 32px;
+    }
+
+    .tab {
+      padding: 8px 24px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: #888;
+      font-size: 0.9rem;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .tab.active { background: #2a2a2a; color: #fff; }
+
+    .panel { display: none; width: 100%; max-width: 680px; }
+    .panel.active { display: flex; flex-direction: column; gap: 16px; }
+
+    .live-controls { display: flex; gap: 12px; align-items: center; }
+
+    .btn {
+      padding: 10px 22px;
+      border-radius: 8px;
+      border: none;
+      font-size: 0.9rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    .btn:disabled { opacity: 0.35; cursor: not-allowed; }
+    .btn-primary   { background: #3b82f6; color: #fff; }
+    .btn-danger    { background: #ef4444; color: #fff; }
+    .btn-secondary { background: #2a2a2a; color: #e8e8e8; border: 1px solid #333; }
+
+    .status-dot {
+      width: 10px; height: 10px;
+      border-radius: 50%;
+      background: #444;
+      flex-shrink: 0;
+      transition: background 0.2s;
+    }
+    .status-dot.recording { background: #ef4444; animation: pulse 1s infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+
+    .transcript-box {
+      background: #1a1a1a;
+      border: 1px solid #2a2a2a;
+      border-radius: 10px;
+      padding: 20px;
+      min-height: 260px;
+      max-height: 480px;
+      overflow-y: auto;
+      font-size: 0.95rem;
+      line-height: 1.7;
+      word-break: break-word;
+      color: #d4d4d4;
+    }
+    .transcript-box .interim { color: #555; }
+
+    .transcript-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+    /* Upload panel */
+    .dropzone {
+      border: 2px dashed #2a2a2a;
+      border-radius: 12px;
+      padding: 48px 24px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .dropzone:hover, .dropzone.drag-over { border-color: #3b82f6; background: #111d2e; }
+    .dropzone input { display: none; }
+    .dropzone p   { color: #666; font-size: 0.9rem; margin-top: 8px; }
+    .dropzone span { font-size: 2rem; }
+
+    .file-info {
+      background: #1a1a1a;
+      border: 1px solid #2a2a2a;
+      border-radius: 8px;
+      padding: 12px 16px;
+      font-size: 0.85rem;
+      color: #888;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .progress-bar { height: 3px; background: #2a2a2a; border-radius: 2px; overflow: hidden; }
+    .progress-bar-fill { height: 100%; background: #3b82f6; width: 0%; transition: width 0.3s; }
+    .progress-bar-fill.indeterminate { animation: indeterminate 1.2s infinite; width: 40%; }
+    @keyframes indeterminate { 0%{transform:translateX(-100%)} 100%{transform:translateX(350%)} }
+
+    /* Utterances */
+    .utterance { margin-bottom: 14px; }
+    .speaker-label {
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      margin-bottom: 3px;
+    }
+    .speaker-label[data-speaker="0"] { color: #60a5fa; }
+    .speaker-label[data-speaker="1"] { color: #34d399; }
+    .speaker-label[data-speaker="2"] { color: #f87171; }
+    .speaker-label[data-speaker="3"] { color: #fbbf24; }
+    .speaker-label[data-speaker="4"] { color: #a78bfa; }
+    .speaker-label[data-speaker="5"] { color: #fb923c; }
+    .utterance-text { color: #d4d4d4; line-height: 1.6; }
+
+    /* Speaker naming modal */
+    .modal-overlay {
+      display: none;
+      position: fixed; inset: 0;
+      background: rgba(0,0,0,0.7);
+      z-index: 100;
+      align-items: center;
+      justify-content: center;
+    }
+    .modal-overlay.open { display: flex; }
+    .modal {
+      background: #1a1a1a;
+      border: 1px solid #2a2a2a;
+      border-radius: 14px;
+      padding: 32px;
+      width: 100%;
+      max-width: 560px;
+      max-height: 80vh;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .modal h2 { font-size: 1rem; font-weight: 600; color: #fff; }
+    .modal p  { font-size: 0.85rem; color: #666; margin-top: -12px; }
+
+    .speaker-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      align-items: start;
+    }
+    .speaker-sample {
+      background: #111;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 0.82rem;
+      color: #888;
+      line-height: 1.5;
+    }
+    .speaker-sample-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+    .btn-play {
+      flex-shrink: 0;
+      width: 26px; height: 26px;
+      border-radius: 50%;
+      border: none;
+      background: #2a2a2a;
+      color: #e8e8e8;
+      font-size: 0.65rem;
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      transition: background 0.15s;
+    }
+    .btn-play:hover { background: #3b82f6; }
+    .btn-play.playing { background: #ef4444; }
+    .speaker-sample strong {
+      font-size: 0.72rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .speaker-input {
+      background: #111;
+      border: 1px solid #333;
+      border-radius: 8px;
+      padding: 10px 12px;
+      color: #e8e8e8;
+      font-size: 0.9rem;
+      width: 100%;
+      align-self: center;
+    }
+    .speaker-input:focus { outline: none; border-color: #3b82f6; }
+
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  </style>
+</head>
+<body>
+  <h1>Meeting Transcriber</h1>
+
+  <div class="tabs">
+    <button class="tab active" onclick="switchTab('live')">Live</button>
+    <button class="tab" onclick="switchTab('upload')">Upload</button>
+  </div>
+
+  <!-- ── Live Panel ─────────────────────────────────────── -->
+  <div id="panel-live" class="panel active">
+    <div class="live-controls">
+      <div class="status-dot" id="liveDot"></div>
+      <button class="btn btn-primary" id="btnStart" onclick="startLive()">Start recording</button>
+      <button class="btn btn-danger"  id="btnStop"  onclick="stopLive()" disabled>Stop</button>
+    </div>
+
+    <div class="transcript-box" id="liveTranscript">
+      <span style="color:#555">Transcript will appear here...</span>
+    </div>
+
+    <div class="transcript-actions">
+      <button class="btn btn-secondary" id="btnLiveSave" onclick="openSaveModal('live')" disabled>Save</button>
+      <button class="btn btn-secondary" onclick="copyUtterances('live')">Copy</button>
+      <button class="btn btn-secondary" onclick="clearLive()">Clear</button>
+    </div>
+  </div>
+
+  <!-- ── Upload Panel ───────────────────────────────────── -->
+  <div id="panel-upload" class="panel">
+    <div class="dropzone" id="dropzone"
+         ondragover="onDragOver(event)" ondragleave="onDragLeave(event)" ondrop="onDrop(event)"
+         onclick="document.getElementById('fileInput').click()">
+      <span>🎙️</span>
+      <p>Drop an audio file here or click to browse</p>
+      <p>MP3, MP4, WAV, M4A, OGG, FLAC, WebM</p>
+      <input type="file" id="fileInput" accept="audio/*,video/mp4,video/webm"
+             onchange="fileSelected(this.files[0])" />
+    </div>
+
+    <div class="file-info" id="fileInfo" style="display:none">
+      <span id="fileName"></span>
+      <button class="btn btn-secondary" style="padding:4px 12px;font-size:0.8rem"
+              onclick="clearFile()">✕</button>
+    </div>
+
+    <div class="progress-bar" id="progressBar" style="display:none">
+      <div class="progress-bar-fill indeterminate"></div>
+    </div>
+
+    <button class="btn btn-primary" id="btnTranscribe" onclick="transcribeFile()" disabled>
+      Transcribe
+    </button>
+
+    <div class="transcript-box" id="uploadTranscript" style="display:none"></div>
+
+    <div class="transcript-actions" id="uploadActions" style="display:none">
+      <button class="btn btn-secondary" onclick="openSaveModal('upload')">Save</button>
+      <button class="btn btn-secondary" onclick="copyUtterances('upload')">Copy</button>
+    </div>
+  </div>
+
+  <!-- ── Speaker naming modal ───────────────────────────── -->
+  <div class="modal-overlay" id="modalOverlay">
+    <div class="modal">
+      <div>
+        <h2>Name the speakers</h2>
+        <p>Optionally assign names — leave blank to use "Speaker N"</p>
+      </div>
+      <div id="speakerRows"></div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button class="btn btn-primary"   onclick="confirmSave()">Download</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ── Shared state ───────────────────────────────────────
+    // Each utterance: { speaker: int, transcript: string, start: float }
+    let liveUtterances   = [];   // live mode
+    let uploadUtterances = [];   // upload mode
+    let saveTarget = null;       // 'live' | 'upload' — which modal is saving
+
+    // Audio playback
+    let uploadAudioUrl  = null;  // object URL for uploaded file
+    let liveAudioUrl    = null;  // object URL for recorded live audio
+    let audioCache      = {};    // url -> ArrayBuffer (decoded once, reused)
+    let activeAudioCtx  = null;
+    let activeAudioSrc  = null;
+    let activePlayBtn   = null;
+
+    // ── Tab switching ──────────────────────────────────────
+    function switchTab(name) {
+      document.querySelectorAll('.tab').forEach((t, i) =>
+        t.classList.toggle('active', ['live','upload'][i] === name));
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      document.getElementById('panel-' + name).classList.add('active');
+    }
+
+    // ── Utilities ──────────────────────────────────────────
+    function escapeHtml(s) {
+      return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    }
+
+    function fmtTime(secs) {
+      if (secs == null) return '0:00';
+      const h = Math.floor(secs / 3600);
+      const m = Math.floor((secs % 3600) / 60);
+      const s = Math.floor(secs % 60);
+      return h > 0
+        ? `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`
+        : `${m}:${String(s).padStart(2,'0')}`;
+    }
+
+    function renderUtterances(boxId, utterances, interimHtml) {
+      const box = document.getElementById(boxId);
+      if (utterances.length === 0 && !interimHtml) {
+        box.innerHTML = '<span style="color:#555">Transcript will appear here...</span>';
+        return;
+      }
+      box.innerHTML = utterances.map(u =>
+        `<div class="utterance">
+           <div class="speaker-label" data-speaker="${u.speaker}">${escapeHtml(u.name || 'Speaker ' + (u.speaker + 1))} · ${fmtTime(u.start)}</div>
+           <div class="utterance-text">${escapeHtml(u.transcript)}</div>
+         </div>`
+      ).join('') + (interimHtml || '');
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function copyUtterances(mode) {
+      const utts = mode === 'live' ? liveUtterances : uploadUtterances;
+      const text = utts.map(u =>
+        `${u.name || 'Speaker ' + (u.speaker + 1)} [${fmtTime(u.start)}]: ${u.transcript}`
+      ).join('\n\n');
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+
+    // ── Audio playback ─────────────────────────────────────
+    function stopCurrentAudio() {
+      if (activeAudioSrc)  { try { activeAudioSrc.stop(); } catch(e) {} activeAudioSrc = null; }
+      if (activeAudioCtx)  { activeAudioCtx.close(); activeAudioCtx = null; }
+      if (activePlayBtn)   { activePlayBtn.textContent = '▶'; activePlayBtn.classList.remove('playing'); activePlayBtn = null; }
+    }
+
+    async function playAudioSlice(url, startSec, btn) {
+      // Toggle off if already playing this button
+      if (activePlayBtn === btn) { stopCurrentAudio(); return; }
+      stopCurrentAudio();
+
+      btn.textContent = '…'; btn.disabled = true;
+      try {
+        if (!audioCache[url]) {
+          const resp = await fetch(url);
+          audioCache[url] = await resp.arrayBuffer();
+        }
+        activeAudioCtx = new AudioContext();
+        // decodeAudioData consumes the buffer, so pass a copy
+        const decoded = await activeAudioCtx.decodeAudioData(audioCache[url].slice(0));
+        activeAudioSrc = activeAudioCtx.createBufferSource();
+        activeAudioSrc.buffer = decoded;
+        activeAudioSrc.connect(activeAudioCtx.destination);
+
+        const offset   = Math.min(Math.max(0, startSec), decoded.duration - 0.01);
+        const duration = Math.min(10, decoded.duration - offset);
+        activeAudioSrc.start(0, offset, duration);
+
+        activePlayBtn = btn;
+        btn.textContent = '■'; btn.classList.add('playing');
+
+        activeAudioSrc.onended = () => {
+          if (activePlayBtn === btn) stopCurrentAudio();
+        };
+      } catch(e) {
+        console.error('Audio playback failed:', e);
+        stopCurrentAudio();
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    // ── Save modal ─────────────────────────────────────────
+    async function openSaveModal(mode) {
+      saveTarget = mode;
+      if (mode === 'live') await liveAudioReady;
+      const utts     = mode === 'live' ? liveUtterances : uploadUtterances;
+      const audioUrl = mode === 'live' ? liveAudioUrl   : uploadAudioUrl;
+
+      // Collect unique speakers, pick first utterance as sample
+      const seen = new Map();
+      for (const u of utts) {
+        if (!seen.has(u.speaker)) seen.set(u.speaker, u);
+      }
+
+      const colors = ['#60a5fa','#34d399','#f87171','#fbbf24','#a78bfa','#fb923c'];
+      const rows = document.getElementById('speakerRows');
+
+      rows.innerHTML = Array.from(seen.entries()).map(([spk, utt]) => {
+        const color    = colors[spk % colors.length];
+        const hasAudio = !!audioUrl;
+        const playBtn  = hasAudio
+          ? `<button class="btn-play" onclick="playAudioSlice('${audioUrl}', ${utt.start}, this)" title="Play 10s from ${fmtTime(utt.start)}">▶</button>`
+          : '';
+        const snippet  = escapeHtml(utt.transcript.slice(0, 120)) + (utt.transcript.length > 120 ? '…' : '');
+        return `<div class="speaker-row">
+           <div class="speaker-sample">
+             <div class="speaker-sample-header">
+               ${playBtn}
+               <strong style="color:${color}">Speaker ${spk + 1} · ${fmtTime(utt.start)}</strong>
+             </div>
+             ${snippet}
+           </div>
+           <input class="speaker-input" type="text" data-speaker="${spk}"
+                  placeholder="Speaker ${spk + 1}"
+                  value="${escapeHtml(utt.name || '')}" />
+         </div>`;
+      }).join('');
+
+      document.getElementById('modalOverlay').classList.add('open');
+    }
+
+    function closeModal() {
+      stopCurrentAudio();
+      document.getElementById('modalOverlay').classList.remove('open');
+      saveTarget = null;
+    }
+
+    function confirmSave() {
+      const utts = saveTarget === 'live' ? liveUtterances : uploadUtterances;
+
+      // Read names from inputs
+      const nameMap = {};
+      document.querySelectorAll('.speaker-input').forEach(inp => {
+        const spk = parseInt(inp.dataset.speaker);
+        nameMap[spk] = inp.value.trim() || `Speaker ${spk + 1}`;
+      });
+
+      // Persist names on utterances for future renders
+      utts.forEach(u => { u.name = nameMap[u.speaker]; });
+
+      // Build text file
+      const lines = utts.map(u =>
+        `[${nameMap[u.speaker]}] [${fmtTime(u.start)}] ${u.transcript}`
+      );
+      const blob = new Blob([lines.join('\n\n')], { type: 'text/plain' });
+      const url  = URL.createObjectURL(blob);
+      const a    = document.createElement('a');
+      a.href     = url;
+      a.download = `transcript_${new Date().toISOString().slice(0,19).replace(/:/g,'-')}.txt`;
+      a.click();
+      URL.revokeObjectURL(url);
+
+      // Re-render with names applied
+      const boxId = saveTarget === 'live' ? 'liveTranscript' : 'uploadTranscript';
+      renderUtterances(boxId, utts);
+
+      closeModal();
+    }
+
+    // ── Live transcription ─────────────────────────────────
+    let ws, audioCtx, processor, stream, mediaRecorder;
+    let liveInterimText = '';
+    let liveAudioReady  = Promise.resolve(); // resolves when recording blob is ready
+
+    function clearLive() {
+      liveUtterances = [];
+      liveInterimText = '';
+      if (liveAudioUrl) { URL.revokeObjectURL(liveAudioUrl); liveAudioUrl = null; }
+      liveAudioReady = Promise.resolve(); // reset in case previous promise was stuck
+      renderUtterances('liveTranscript', [], '');
+      document.getElementById('btnLiveSave').disabled = true;
+    }
+
+    async function startLive() {
+      clearLive();
+      document.getElementById('btnStart').disabled = true;
+      document.getElementById('btnStop').disabled = false;
+      document.getElementById('liveDot').classList.add('recording');
+
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+      // Record audio in parallel for speaker ID playback
+      const recChunks = [];
+      let resolveAudioReady;
+      liveAudioReady = new Promise(res => { resolveAudioReady = res; });
+      mediaRecorder = new MediaRecorder(stream);
+      const recMimeType = mediaRecorder.mimeType; // capture before stopLive nulls the recorder
+      mediaRecorder.ondataavailable = e => { if (e.data.size > 0) recChunks.push(e.data); };
+      mediaRecorder.onstop = () => {
+        const blob = new Blob(recChunks, { type: recMimeType });
+        if (liveAudioUrl) URL.revokeObjectURL(liveAudioUrl);
+        liveAudioUrl = URL.createObjectURL(blob);
+        delete audioCache[liveAudioUrl];
+        resolveAudioReady();
+      };
+      mediaRecorder.start(100); // collect in 100ms chunks
+
+      audioCtx = new AudioContext({ sampleRate: 16000 });
+      const source = audioCtx.createMediaStreamSource(stream);
+      processor = audioCtx.createScriptProcessor(4096, 1, 1);
+
+      const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
+      ws = new WebSocket(`${wsProto}://${location.host}/ws/live`);
+      ws.binaryType = 'arraybuffer';
+
+      ws.onopen = () => {
+        source.connect(processor);
+        processor.connect(audioCtx.destination);
+      };
+
+      ws.onmessage = (evt) => {
+        const msg = JSON.parse(evt.data);
+        if (msg.type !== 'transcript') return;
+
+        if (msg.is_final) {
+          liveInterimText = '';
+          const last = liveUtterances[liveUtterances.length - 1];
+          if (last && last.speaker === msg.speaker) {
+            last.transcript += ' ' + msg.text;
+          } else {
+            liveUtterances.push({ speaker: msg.speaker, transcript: msg.text, start: msg.start });
+          }
+          document.getElementById('btnLiveSave').disabled = false;
+          renderUtterances('liveTranscript', liveUtterances, '');
+        } else {
+          liveInterimText = msg.text;
+          const interimHtml = `<div class="utterance"><div class="utterance-text interim">${escapeHtml(liveInterimText)}</div></div>`;
+          renderUtterances('liveTranscript', liveUtterances, interimHtml);
+        }
+      };
+
+      processor.onaudioprocess = (e) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const f32 = e.inputBuffer.getChannelData(0);
+        const i16 = new Int16Array(f32.length);
+        for (let i = 0; i < f32.length; i++)
+          i16[i] = Math.max(-32768, Math.min(32767, f32[i] * 32768));
+        ws.send(i16.buffer);
+      };
+    }
+
+    function stopLive() {
+      document.getElementById('btnStart').disabled = false;
+      document.getElementById('btnStop').disabled = true;
+      document.getElementById('liveDot').classList.remove('recording');
+
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
+      mediaRecorder = null;
+      if (processor) { processor.disconnect(); processor = null; }
+      if (audioCtx)  { audioCtx.close(); audioCtx = null; }
+      if (stream)    { stream.getTracks().forEach(t => t.stop()); stream = null; }
+      if (ws)        { ws.close(); ws = null; }
+    }
+
+    // ── File upload ────────────────────────────────────────
+    let selectedFile = null;
+
+    function fileSelected(file) {
+      if (!file) return;
+      selectedFile = file;
+      if (uploadAudioUrl) { URL.revokeObjectURL(uploadAudioUrl); }
+      uploadAudioUrl = URL.createObjectURL(file);
+      document.getElementById('fileName').textContent =
+        `${file.name}  (${(file.size/1024/1024).toFixed(1)} MB)`;
+      document.getElementById('fileInfo').style.display = 'flex';
+      document.getElementById('btnTranscribe').disabled = false;
+      document.getElementById('uploadTranscript').style.display = 'none';
+      document.getElementById('uploadActions').style.display = 'none';
+      uploadUtterances = [];
+    }
+
+    function clearFile() {
+      selectedFile = null;
+      uploadUtterances = [];
+      if (uploadAudioUrl) { URL.revokeObjectURL(uploadAudioUrl); uploadAudioUrl = null; }
+      document.getElementById('fileInfo').style.display = 'none';
+      document.getElementById('btnTranscribe').disabled = true;
+      document.getElementById('fileInput').value = '';
+    }
+
+    function onDragOver(e)  { e.preventDefault(); document.getElementById('dropzone').classList.add('drag-over'); }
+    function onDragLeave()  { document.getElementById('dropzone').classList.remove('drag-over'); }
+    function onDrop(e)      { e.preventDefault(); onDragLeave(); fileSelected(e.dataTransfer.files[0]); }
+
+    async function transcribeFile() {
+      if (!selectedFile) return;
+
+      document.getElementById('btnTranscribe').disabled = true;
+      document.getElementById('progressBar').style.display = 'block';
+      document.getElementById('uploadTranscript').style.display = 'none';
+      document.getElementById('uploadActions').style.display = 'none';
+
+      const form = new FormData();
+      form.append('file', selectedFile);
+
+      try {
+        const res  = await fetch('/api/transcribe', { method: 'POST', body: form });
+        const data = await res.json();
+
+        uploadUtterances = (data.utterances || []).map(u => ({
+          speaker:    u.speaker,
+          transcript: u.transcript,
+          start:      u.start,
+        }));
+
+        const box = document.getElementById('uploadTranscript');
+        box.style.display = 'block';
+
+        if (uploadUtterances.length > 0) {
+          renderUtterances('uploadTranscript', uploadUtterances);
+        } else {
+          box.textContent = data.transcript || '(no transcript returned)';
+        }
+
+        document.getElementById('uploadActions').style.display = 'flex';
+      } catch (err) {
+        alert('Transcription failed: ' + err.message);
+      } finally {
+        document.getElementById('progressBar').style.display = 'none';
+        document.getElementById('btnTranscribe').disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>
