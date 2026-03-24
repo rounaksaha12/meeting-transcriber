@@ -8,7 +8,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Start server in background
 cd "$DIR"
-python3 main.py server &
+python3 main.py server >> server.log &
 SERVER_PID=$!
 
 # Wait until the server is accepting connections (up to 10s)
@@ -18,6 +18,8 @@ for i in $(seq 1 20); do
     fi
     sleep 0.5
 done
+
+echo "server is up"
 
 # Prefer Chromium/Chrome app mode (standalone window, blocks until closed).
 # Fall back to xdg-open if neither is installed.

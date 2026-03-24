@@ -526,9 +526,8 @@
     // Audio playback
     let uploadAudioUrl  = null;  // object URL for uploaded file
     let liveAudioUrl    = null;  // object URL for recorded live audio
-    let audioCache      = {};    // url -> ArrayBuffer (decoded once, reused)
-    let activeAudioCtx  = null;
-    let activeAudioSrc  = null;
+    let activeAudioEl   = null;  // current HTMLAudioElement
+    let activeStopTimer = null;  // setTimeout handle for 10s clip
     let activePlayBtn   = null;
 
     // ── Tab switching ──────────────────────────────────────
@@ -582,86 +581,97 @@
     }
 
     // ── Audio playback ─────────────────────────────────────
+    // Uses HTMLAudioElement so the browser streams the file rather than
+    // decoding the whole thing into memory (which crashes on large files).
     function stopCurrentAudio() {
-      if (activeAudioSrc)  { try { activeAudioSrc.stop(); } catch(e) {} activeAudioSrc = null; }
-      if (activeAudioCtx)  { activeAudioCtx.close(); activeAudioCtx = null; }
+      if (activeStopTimer) { clearTimeout(activeStopTimer); activeStopTimer = null; }
+      if (activeAudioEl)   { activeAudioEl.pause(); activeAudioEl.src = ''; activeAudioEl = null; }
       if (activePlayBtn)   { activePlayBtn.textContent = '\u25B6'; activePlayBtn.classList.remove('playing'); activePlayBtn = null; }
     }
 
-    async function playAudioSlice(url, startSec, btn) {
+    function playAudioSlice(url, startSec, btn) {
       if (activePlayBtn === btn) { stopCurrentAudio(); return; }
       stopCurrentAudio();
 
-      btn.textContent = '\u2026'; btn.disabled = true;
-      try {
-        if (!audioCache[url]) {
-          const resp = await fetch(url);
-          audioCache[url] = await resp.arrayBuffer();
-        }
-        activeAudioCtx = new AudioContext();
-        const decoded = await activeAudioCtx.decodeAudioData(audioCache[url].slice(0));
-        activeAudioSrc = activeAudioCtx.createBufferSource();
-        activeAudioSrc.buffer = decoded;
-        activeAudioSrc.connect(activeAudioCtx.destination);
+      const audio = new Audio(url);
+      activeAudioEl = audio;
+      activePlayBtn = btn;
+      btn.textContent = '\u25A0'; btn.classList.add('playing');
 
-        const offset   = Math.min(Math.max(0, startSec), decoded.duration - 0.01);
-        const duration = Math.min(10, decoded.duration - offset);
-        activeAudioSrc.start(0, offset, duration);
-
-        activePlayBtn = btn;
-        btn.textContent = '\u25A0'; btn.classList.add('playing');
-
-        activeAudioSrc.onended = () => {
-          if (activePlayBtn === btn) stopCurrentAudio();
-        };
-      } catch(e) {
+      audio.currentTime = startSec ?? 0;
+      audio.play().catch(e => {
         console.error('Audio playback failed:', e);
         stopCurrentAudio();
-      } finally {
-        btn.disabled = false;
-      }
+      });
+
+      // Stop after 10 seconds
+      activeStopTimer = setTimeout(() => {
+        if (activeAudioEl === audio) stopCurrentAudio();
+      }, 10000);
+
+      audio.onended = () => {
+        if (activeAudioEl === audio) stopCurrentAudio();
+      };
+
+      audio.onerror = () => {
+        console.error('Audio element error');
+        if (activeAudioEl === audio) stopCurrentAudio();
+      };
     }
 
     // ── Save modal ─────────────────────────────────────────
     const speakerColors = ['#6B7FC4','#5E8C6A','#B85C52','#A8823A','#856BB0','#C47E5A'];
 
     async function openSaveModal(mode) {
-      saveTarget = mode;
-      if (mode === 'live') await liveAudioReady;
-      const utts     = mode === 'live' ? liveUtterances : uploadUtterances;
-      const audioUrl = mode === 'live' ? liveAudioUrl   : uploadAudioUrl;
+      try {
+        saveTarget = mode;
+        if (mode === 'live') await liveAudioReady;
+        const utts     = mode === 'live' ? liveUtterances : uploadUtterances;
+        const audioUrl = mode === 'live' ? liveAudioUrl   : uploadAudioUrl;
 
-      const seen = new Map();
-      for (const u of utts) {
-        if (!seen.has(u.speaker)) seen.set(u.speaker, u);
-      }
+        if (!utts || utts.length === 0) {
+          alert('No transcript data to save.');
+          return;
+        }
 
-      const rows = document.getElementById('speakerRows');
-      rows.innerHTML = Array.from(seen.entries()).map(([spk, utt]) => {
-        const color    = speakerColors[spk % speakerColors.length];
-        const hasAudio = !!audioUrl;
-        const playBtn  = hasAudio
-          ? `<button class="btn-play" onclick="playAudioSlice('${audioUrl}', ${utt.start}, this)" title="Play 10s from ${fmtTime(utt.start)}">\u25B6</button>`
-          : '';
-        const snippet = escapeHtml(utt.transcript.slice(0, 140)) + (utt.transcript.length > 140 ? '\u2026' : '');
-        return `<div class="speaker-row">
-          <div class="speaker-row-left">
-            <div class="speaker-sample-header">
-              <span class="speaker-sample-label" style="color:${color}">Speaker ${spk + 1}</span>
-              <span class="speaker-sample-time">${fmtTime(utt.start)}</span>
+        const seen = new Map();
+        for (const u of utts) {
+          const spk = u.speaker ?? 0;
+          if (!seen.has(spk)) seen.set(spk, u);
+        }
+
+        const rows = document.getElementById('speakerRows');
+        rows.innerHTML = Array.from(seen.entries()).map(([spk, utt]) => {
+          const color    = speakerColors[spk % speakerColors.length];
+          const hasAudio = !!audioUrl;
+          const startSec = utt.start ?? 0;
+          const playBtn  = hasAudio
+            ? `<button class="btn-play" onclick="playAudioSlice('${audioUrl}', ${startSec}, this)" title="Play 10s from ${fmtTime(startSec)}">\u25B6</button>`
+            : '';
+          const text = utt.transcript || '';
+          const snippet = escapeHtml(text.slice(0, 140)) + (text.length > 140 ? '\u2026' : '');
+          return `<div class="speaker-row">
+            <div class="speaker-row-left">
+              <div class="speaker-sample-header">
+                <span class="speaker-sample-label" style="color:${color}">Speaker ${spk + 1}</span>
+                <span class="speaker-sample-time">${fmtTime(startSec)}</span>
+              </div>
+              <div class="speaker-sample-text">${snippet}</div>
             </div>
-            <div class="speaker-sample-text">${snippet}</div>
-          </div>
-          <div class="speaker-row-right">
-            ${playBtn}
-            <input class="speaker-input" type="text" data-speaker="${spk}"
-                   placeholder="Speaker ${spk + 1}"
-                   value="${escapeHtml(utt.name || '')}" />
-          </div>
-        </div>`;
-      }).join('');
+            <div class="speaker-row-right">
+              ${playBtn}
+              <input class="speaker-input" type="text" data-speaker="${spk}"
+                     placeholder="Speaker ${spk + 1}"
+                     value="${escapeHtml(utt.name || '')}" />
+            </div>
+          </div>`;
+        }).join('');
 
-      document.getElementById('modalOverlay').classList.add('open');
+        document.getElementById('modalOverlay').classList.add('open');
+      } catch (err) {
+        console.error('Failed to open save modal:', err);
+        alert('Error opening speaker modal: ' + err.message);
+      }
     }
 
     function closeModal() {
@@ -676,13 +686,18 @@
       const nameMap = {};
       document.querySelectorAll('.speaker-input').forEach(inp => {
         const spk = parseInt(inp.dataset.speaker);
-        nameMap[spk] = inp.value.trim() || `Speaker ${spk + 1}`;
+        if (!isNaN(spk)) {
+          nameMap[spk] = inp.value.trim() || `Speaker ${spk + 1}`;
+        }
       });
 
-      utts.forEach(u => { u.name = nameMap[u.speaker]; });
+      utts.forEach(u => {
+        const spk = u.speaker ?? 0;
+        u.name = nameMap[spk] || `Speaker ${spk + 1}`;
+      });
 
       const lines = utts.map(u =>
-        `[${nameMap[u.speaker]}] [${fmtTime(u.start)}] ${u.transcript}`
+        `[${u.name}] [${fmtTime(u.start)}] ${u.transcript || ''}`
       );
       const blob = new Blob([lines.join('\n\n')], { type: 'text/plain' });
       const url  = URL.createObjectURL(blob);
@@ -718,7 +733,23 @@
       document.getElementById('btnStop').disabled = false;
       document.getElementById('recordingBadge').classList.add('visible');
 
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // Create AudioContext BEFORE any await to preserve user-gesture context
+      // (browsers suspend AudioContext if created outside a user gesture)
+      audioCtx = new AudioContext({ sampleRate: 16000 });
+
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (err) {
+        audioCtx.close(); audioCtx = null;
+        document.getElementById('btnStart').disabled = false;
+        document.getElementById('btnStop').disabled = true;
+        document.getElementById('recordingBadge').classList.remove('visible');
+        alert('Microphone access denied: ' + err.message);
+        return;
+      }
+
+      // Ensure AudioContext is running (belt-and-suspenders)
+      if (audioCtx.state === 'suspended') await audioCtx.resume();
 
       const recChunks = [];
       let resolveAudioReady;
@@ -730,12 +761,11 @@
         const blob = new Blob(recChunks, { type: recMimeType });
         if (liveAudioUrl) URL.revokeObjectURL(liveAudioUrl);
         liveAudioUrl = URL.createObjectURL(blob);
-        delete audioCache[liveAudioUrl];
+        // (no cache to clear — using HTMLAudioElement streaming)
         resolveAudioReady();
       };
       mediaRecorder.start(100);
 
-      audioCtx = new AudioContext({ sampleRate: 16000 });
       const source = audioCtx.createMediaStreamSource(stream);
       processor = audioCtx.createScriptProcessor(4096, 1, 1);
 
@@ -748,17 +778,33 @@
         processor.connect(audioCtx.destination);
       };
 
+      ws.onerror = () => {
+        console.error('WebSocket connection error');
+      };
+
+      ws.onclose = (evt) => {
+        if (document.getElementById('btnStop').disabled === false) {
+          // Connection closed unexpectedly while recording
+          stopLive();
+        }
+      };
+
       ws.onmessage = (evt) => {
         const msg = JSON.parse(evt.data);
+        if (msg.type === 'error') {
+          console.error('Server error:', msg.message);
+          return;
+        }
         if (msg.type !== 'transcript') return;
 
         if (msg.is_final) {
           liveInterimText = '';
+          const speaker = msg.speaker ?? 0;
           const last = liveUtterances[liveUtterances.length - 1];
-          if (last && last.speaker === msg.speaker) {
+          if (last && last.speaker === speaker) {
             last.transcript += ' ' + msg.text;
           } else {
-            liveUtterances.push({ speaker: msg.speaker, transcript: msg.text, start: msg.start });
+            liveUtterances.push({ speaker: speaker, transcript: msg.text, start: msg.start ?? 0 });
           }
           document.getElementById('btnLiveSave').disabled = false;
           renderUtterances('liveTranscript', liveUtterances, '');
@@ -770,7 +816,7 @@
       };
 
       processor.onaudioprocess = (e) => {
-        if (ws.readyState !== WebSocket.OPEN) return;
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
         const f32 = e.inputBuffer.getChannelData(0);
         const i16 = new Int16Array(f32.length);
         for (let i = 0; i < f32.length; i++)
@@ -838,9 +884,9 @@
         const data = await res.json();
 
         uploadUtterances = (data.utterances || []).map(u => ({
-          speaker:    u.speaker,
-          transcript: u.transcript,
-          start:      u.start,
+          speaker:    u.speaker ?? 0,
+          transcript: u.transcript || '',
+          start:      u.start ?? 0,
         }));
 
         const box = document.getElementById('uploadTranscript');

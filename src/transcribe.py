@@ -4,6 +4,7 @@ File transcription via Deepgram pre-recorded API.
 import asyncio
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 from deepgram import AsyncDeepgramClient
@@ -48,7 +49,7 @@ async def transcribe_and_save(api_key: str, file_path: str, output_dir: str = "t
     out_path = Path(output_dir) / f"{Path(file_path).stem}.json"
 
     with open(out_path, "w") as f:
-        json.dump({"transcript": transcript, "raw": response}, f, indent=2)
+        json.dump({"transcript": transcript, "raw": response}, f, indent=2, default=str)
 
     print(f"Transcript saved to {out_path}")
     return str(out_path)
